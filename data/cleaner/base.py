@@ -74,6 +74,30 @@ COLUMN_WHITELIST = {  # 在进行数据清洗时有时候会计算出新的指�
     "pbMRQ":                   "抓取层新增：市净率 MRQ（时点值，未复权价口径）",
     "psTTM":                   "抓取层新增：滚动市销率（时点值，未复权价口径）",
     "pcfNcfTTM":               "抓取层新增：滚动市现率（时点值，未复权价口径）",
+
+    # ── 财务数据摊平后的结构列（2026-11-27，T-6.2）──
+    # 由 fundamental_fill 从事件宽表（47 行 × 39 列）摊到交易日，产出 72 列里的 43 列财务侧。
+    # ⚠️ 逐列口径不在本表重复：32 个指标的定义见 data/fundamental_merge.py 的 CALIBER，
+    #    可见性规则（五个 pubDate 各自 as-of、禁止跨期填充）见 PITFALLS #33 / #34。
+    # ⚠️ 32 个指标列暂未登记 —— 等全库财务数据下载完成、列名稳定后再按组补上。
+    #    在那之前 ops/health_check.py 会把它们报成 extra，属预期。
+    "statDate":                "财务摊平：该行的报告期（= pubDate_max 对应那一期）",
+    "pubDate_profit":          "财务摊平：利润表最后一次公告日（五表各自 as-of，见 #33）",
+    "pubDate_growth":          "财务摊平：成长表最后一次公告日",
+    "pubDate_balance":         "财务摊平：资产负债表最后一次公告日",
+    "pubDate_operation":       "财务摊平：营运表最后一次公告日",
+    "pubDate_cashflow":        "财务摊平：现金流量表最后一次公告日",
+    "lag_profit":              "财务摊平：交易日 − pubDate_profit（天，精确值不是下界）",
+    "lag_growth":              "财务摊平：交易日 − pubDate_growth",
+    "lag_balance":             "财务摊平：交易日 − pubDate_balance",
+    "lag_operation":           "财务摊平：交易日 − pubDate_operation",
+    "lag_cashflow":            "财务摊平：交易日 − pubDate_cashflow",
+
+    # ⚠️ 仅期频中间产物：【不会】进 cleaner_daily ——
+    #    fundamental_fill 按 output_columns() 从零建表，不在清单里的一律丢。
+    #    登记它是为了让 pipeline.check_new_columns 不每票打一条同样的告警（5,477 条噪音）。
+    #    它的记录在 fund_quality 的 attrs（fixed / fix_rate）里。
+    "fund_fix_bits":           "财务体检：liabilityToAsset 单位修正位（0/1），期频中间产物"
 }
 
 

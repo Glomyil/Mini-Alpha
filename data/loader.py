@@ -132,6 +132,11 @@ def iter_pairs(codes: list[str], start: str, end: str,
         yield code, price, fund
 
 
+def has_file(code: str, store: Path | None = None, *, kind: str = "stock") -> bool:
+    """文件在不在。用来区分「没下到」和「区间内没行」—— load_one 两者都返回 None。"""
+    return (_resolve(store, kind) / f"{code}.parquet").exists()
+
+
 if __name__ == "__main__":
     # 手动冒烟：覆盖 ① 主路径 ② 边界 ③ 异常分支（行空→None）④ 两种 kind
     codes = list_codes()

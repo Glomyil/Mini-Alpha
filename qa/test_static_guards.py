@@ -202,3 +202,41 @@ def test_panel_cols_covers_every_column_build_panels_reads():
     assert not missing, (
         f"build_panels 读了 _PANEL_COLS 没声明的列: {missing}"
         f"（列投影会静默读不到它们 ⇒ 面板整列 NaN）")
+
+# ── fetcher 的数值列单一来源（2026-11-27）────────────────────────
+
+def test_kline_numeric_loop_uses_the_single_source_list():
+    """fetch_kline 的数值化循环必须遍历 _NUMERIC_FIELDS，不许手写列表。
+
+    这个坑踩过两次：
+      ① turn       —— 代码注释里已经记着
+      ② 四个估值列 —— 2026-11-27 实测 2,095 个文件的 peTTM/pbMRQ/psTTM/pcfNcfTTM
+                     存成了 object，missing_fields 每轮判"要修" ⇒ backfill 无限重补
+                     ⇒ 覆盖率卡死、深市永远轮不到、还被 baostock 拉黑 2,880 次
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    from data.fetcher import baostock_stock_fetcher as F
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(F.fetch_kline)))
+
+    used_constant = False
+    handwritten = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.For):
+            continue
+        it = node.iter
+        if isinstance(it, ast.Name) and it.id == "_NUMERIC_FIELDS":
+            used_constant = True
+        elif isinstance(it, (ast.List, ast.Tuple)):
+            names = [e.value for e in it.elts
+                     if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+            if "close" in names:
+                handwritten.append(names)
+
+    assert not handwritten, (
+        f"fetch_kline 又手写了数值列 {handwritten} —— 应该遍历 _NUMERIC_FIELDS，"
+        f"否则加字段时会漏转、且 missing_fields 会无限判'要修'")
+    assert used_constant, "fetch_kline 里没有遍历 _NUMERIC_FIELDS 的循环"
