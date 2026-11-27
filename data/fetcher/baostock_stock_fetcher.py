@@ -143,9 +143,10 @@ def fetch_kline(bs: Any, code: str, start: str, end: str,
             f"code={code}, 首行={rows[0]!r}"
         )
     df.columns = expected_cols
-    # 类型: 价格/量/换手 -> float(空串转 NaN); 状态 -> int(空串补 0)
-    #   用 in df.columns 判断，这样补字段时只带 close,volume,turn 也不会 KeyError
-    for col in ["open", "high", "low", "close", "volume", "amount", "turn"]:
+    # 类型: 价格/量/换手/估值 -> float(空串转 NaN); 状态 -> int(空串补 0)
+    #   ⚠️ 必须遍历 _NUMERIC_FIELDS（单一来源）—— 手写列表这个坑踩过两次：
+    #      turn 一次；四个估值列一次（2026-11-27，导致 backfill 无限重补 + 被拉黑）
+    for col in _NUMERIC_FIELDS:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
     for col in ["tradestatus", "isST"]:
@@ -452,6 +453,12 @@ def _is_session_error(msg) -> bool:
     return "10001001" in s or "未登录" in s
 
 
+def _is_blacklisted(msg) -> bool:
+    """10001011=黑名单用户。不可重试 —— 继续撞只会延长封禁。"""
+    s = str(msg)
+    return "10001011" in s or "黑名单" in s
+
+
 def run_codes(codes: List[str], start: str, end: str, resume: bool,
               log_path: Path, label: str, sleep_s: float = 0.6,
               update: bool = False, backfill_only: bool = False) -> Dict[str, int]:
@@ -575,6 +582,12 @@ def run_codes(codes: List[str], start: str, end: str, resume: bool,
                         r = process_one(bs, code, start, end, target)
                 logf.write(json.dumps(r, ensure_ascii=False) + "\n")
                 summary[r["status"]] = summary.get(r["status"], 0) + 1
+                if r.get("status") == "error" and _is_blacklisted(r.get("error", "")):
+                    # 黑名单不可重试：等 60 秒再来也还是黑名单，继续撞只会延长封禁
+                    print(f"[{label}] 账号被 baostock 限流/拉黑（10001011）—— 停止本轮。"
+                          f"已处理 {i + 1} 只，剩 {len(codes) - i - 1} 只留待断点续传。", flush=True)
+                    summary["aborted_blacklist"] = 1
+                    break
                 # 自动冷却: 连续错误 >=3 时指数退避(5s→60s封顶), 让网络/服务器喘息
                 if r.get("status") == "error":
                     consec_errors += 1
