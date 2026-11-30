@@ -19,10 +19,12 @@ A股全量(含退市)日线下载器 —— baostock 官方复权因子版
      本下载器强制单进程串行(workers 恒=1); 全量约 1.1 万次请求, 远低于日上限;
      黑名单/冷却期间停手, 不要反复重试(会延长封禁)。
 
+#   ⚠️ 必须用 -m（模块形式）跑，不要用 python data/fetcher/xxx.py：
+#      python 路径/x.py 会把 sys.path[0] 设成 data/fetcher/，项目根不在里面 ⇒ import config 直接挂
 用法(示例):
-  python data/fetcher/baostock_stock_fetcher.py                      # 全量(5553), 单进程串行
-  python data/fetcher/baostock_stock_fetcher.py --codes sh.600000,sh.600068   # 调试(单只)
-  python data/fetcher/baostock_stock_fetcher.py --limit 500 --offset 3000     # 分片续跑(每晚一片)
+  python -m data.fetcher.baostock_stock_fetcher                      # 全量(5553), 单进程串行
+  python -m data.fetcher.baostock_stock_fetcher --codes sh.600000,sh.600068   # 调试(单只)
+  python -m data.fetcher.baostock_stock_fetcher --limit 500 --offset 3000     # 分片续跑(每晚一片)
 
 输出:
   data/storage/stock_daily/{code}.parquet
@@ -318,6 +320,17 @@ def backfill_one(bs: Any, code: str, target: Path, missing: List[str]) -> Dict[s
         raise RuntimeError(f"{code} 原文件 date 有重复 ⇒ 拒绝合并（merge 会炸行）")
     out = existing.assign(_d=d.to_numpy()).merge(add, on="_d", how="left")
     out = out.drop(columns=["_d"]).sort_values("date").reset_index(drop=True)
+
+    # ── 覆盖率校验：fetch 回来的日期必须覆盖原文件的【全部】日期 ──
+    #   上面的 close 对齐只在【重叠部分】比 —— baostock 静默截断时（实测 2,871 行的
+    #   股票只回来 2,000 行）重叠部分能全对，尾部就留成 NaN，而 missing_fields
+    #   只看'列在不在/类型对不对' ⇒ 这个洞谁也发现不了，永久静默。
+    got_days = set(pd.to_datetime(df["date"]))
+    miss_days = int((~d.isin(got_days)).sum())
+    if miss_days:
+        raise RuntimeError(
+            f"{code} 补字段只回来 {len(df)}/{len(d)} 行，缺 {miss_days} 天 "
+            f"⇒ 服务端截断或区间错位，拒绝写入（绝不静默留洞）")
 
     # ⚠️「整列全是 NaN」也要写进去 —— 否则这条永远补不完：
     #   实测 sh.601268 全程停牌（volume=0），baostock 的 turn 全是空串
