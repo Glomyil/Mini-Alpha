@@ -55,7 +55,8 @@ def run(df, params, ctx, kind="fundamental") -> pd.DataFrame:
 
         out[cols] = m[cols]                              # ← 不填充，NaN 就是 NaN
         out[key] = m[key]                                # 保留本表的公告日（追溯/审计用）
-        out[f"lag_{table}"] = (m.index.to_series(index=m.index) - m[key]).dt.days
+        # 必须 float64：没有 NaN 时 .dt.days 是 int64，会让两类文件 dtype 不一致
+        out[f"lag_{table}"] = (m.index.to_series(index=m.index) - m[key]).dt.days.astype("float64")
 
         if table == "profit":
             out["statDate"] = m["statDate"]

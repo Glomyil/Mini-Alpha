@@ -20,14 +20,17 @@ FIELDS = ["hfq_close", "hfq_open", "ret_1d_hfq",
           "industry",   # 证监会行业编号（int16，0=未知），由 industry_snapshot 摊平而来
           # 2026-11-10：ST 状态。清洗层【故意不剔 ST】（那是股票池口径，属于研究选择，
           #   不是数据事实）；但研究层原先连 isST 都看不到 ⇒ 想剔也剔不了。补上这张表。
-          "is_st"]
+          "is_st",
+          # 2026-11-27（P7）：价值因子 EP = 1/peTTM 的原料（抓取层时点值，未复权价口径）
+          "peTTM"]
 _SELF = Path(__file__)                            # 判断"缓存是不是比这份代码新"
 
 # 面板真正用到的 11 列。cleaner_daily 带上 42 个财务列后（T-6.2），
 # 不投影会让重建多读 2.5 倍字节。⚠️ 改动 build_panels 里任何 d["..."] 都要同步这里。
 _PANEL_COLS = ["date", "hfq_close", "hfq_open", "ret_1d_hfq", "float_mv",
                "is_suspended", "is_price_bad",
-               "flag_open_limit_up", "flag_open_limit_down", "isST", "amount"]
+               "flag_open_limit_up", "flag_open_limit_down", "isST", "amount",
+               "peTTM"]
 
 
 def _reason_of(no_susp, no_bad, has_px, lim_up, lim_dn):
@@ -107,7 +110,7 @@ def _build_industry_wide(ref: pd.DataFrame):
 def build_panels(files):
     print(f"  开始重建面板：{len(files):,} 只 × {len(FIELDS)} 张表，约 30–90 秒（别中断）…")
     # """读 cleaner_daily → 6 张宽表（不做清洗、不落盘）"""
-    c_l, o_l, r_l, t_l, a_l, rs_l, mv_l, st_l = [], [], [], [], [], [], [], []  # 想新建宽表就自己往等式左边加列表名，右边加列表:[]
+    c_l, o_l, r_l, t_l, a_l, rs_l, mv_l, st_l, pe_l = [], [], [], [], [], [], [], [], []  # 想新建宽表就自己往等式左
     for p in files:
         # 列投影：只读 _PANEL_COLS。实测 1.36×（200 文件 0.55s → 0.41s，当前 25 列）。
         # ⚠️ 不要先 read_schema 再读：那要多开一次文件，实测反而慢 2.7×
@@ -143,6 +146,11 @@ def build_panels(files):
                              index=idx, name=p.stem))
         # ④ float_mv：同样是直接读 cleaner/derived 的产物，panel 不再算一遍
         mv_l.append(pd.Series(pd.to_numeric(d["float_mv"], errors="coerce").to_numpy(),
+                              index=idx, name=p.stem))
+        # ④c peTTM：抓取层的时点值（未复权价口径），用于价值因子 EP = 1/peTTM。
+        #     ⚠️ NaN 必须留着 —— 亏损股的 PE 无意义，数据源返回空串。
+        #     fillna(0) 会让 EP 变成 inf/巨大值，直接污染横截面排名。
+        pe_l.append(pd.Series(pd.to_numeric(d["peTTM"], errors="coerce").to_numpy(),
                               index=idx, name=p.stem))
         # 五个输入各转一次 numpy，can_trade 和 reason 复用（别重复 to_numeric ✓）
         no_susp = pd.to_numeric(
@@ -207,6 +215,10 @@ def build_panels(files):
             # 流通市值：NaN 必须留着（停牌/无 turn 日），不许 fillna(0) —— 明天取 ln 时才知道哪些要剔
             "float_mv":   pd.concat(mv_l, axis=1).sort_index().astype("float32"),
             # ST 状态（bool）。缺格一律当 False：宁可把未知当"正常股票"（与清洗层一致，
+            # 市盈率 TTM（时点值）。价值因子用它算 EP = 1/peTTM ——
+            #   用 EP 而不是 PB 的倒数，是 Liu-Stambaugh-Yuan (2019) 对 A 股的关键改动。
+            #   亏损股（peTTM 为空/≤0）留 NaN，不进排名。
+            "peTTM":      pd.concat(pe_l, axis=1).sort_index().astype("float32"),
             #   清洗层也没剔 ST），也不要把"未知"当 ST 而凭空缩池 —— 后者会静默改变股票池。
             "is_st":      pd.concat(st_l, axis=1).sort_index().eq(1)}
 
