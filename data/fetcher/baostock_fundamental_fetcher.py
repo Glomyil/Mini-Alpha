@@ -14,18 +14,20 @@ A股财务（季频）下载器 —— baostock 官方接口，清单驱动 + �
   4. 落盘：data/storage/fundamental/{table}/{code}.parquet（每股一文件，与 stock_daily 同构）
   5. 每日日志：data/logs/fundamental_YYYYmmdd_HHMMSS.jsonl
 
+#   ⚠️ 必须用 -m（模块形式）跑，不要用 python data/fetcher/xxx.py：
+#      python 路径/x.py 会把 sys.path[0] 设成 data/fetcher/，项目根不在里面 ⇒ import config 直接挂
 用法(示例):
-  python data/fetcher/baostock_fundamental_fetcher.py --status
-  python data/fetcher/baostock_fundamental_fetcher.py --table profit --priority index
-  python data/fetcher/baostock_fundamental_fetcher.py --table profit --codes sh.600000
-  python data/fetcher/baostock_fundamental_fetcher.py --table profit --daily-budget 1000 --limit 3
+  python -m data.fetcher.baostock_fundamental_fetcher --status
+  python -m data.fetcher.baostock_fundamental_fetcher --table profit --priority index
+  python -m data.fetcher.baostock_fundamental_fetcher --table profit --codes sh.600000
+  python -m data.fetcher.baostock_fundamental_fetcher --table profit --daily-budget 1000 --limit 3
 
 输出:
   data/storage/fundamental/profit/sh.600000.parquet
   data/storage/fundamental_state.json
   data/logs/fundamental_YYYYmmdd_HHMMSS.jsonl
 """
-
+# 这里的数据只支撑接近3-4个月的公司具体的业务表现，实际上只用于分析具体公司的微观结构，以价值投资的视角审视股票和进.行估值#
 from __future__ import annotations
 
 import argparse
@@ -39,9 +41,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import pandas as pd
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from config.constants import (
     FUNDAMENTAL_DAILY_BUDGET,
     FUNDAMENTAL_DIR,
@@ -52,6 +51,8 @@ from config.constants import (
     RETRY_BACKOFF_BASE,
     STOCK_DAILY_DIR,
 )
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 
 # 表名 → baostock 函数名（运行时 getattr，方便单测注入假对象）
 TABLES: Dict[str, str] = {
@@ -247,7 +248,8 @@ class Fetcher:
             new_rows.extend(rows)
         df = pd.concat([old, pd.DataFrame(new_rows)], ignore_index=True)
         if not df.empty and "statDate" in df.columns:
-            df = df.drop_duplicates(subset=["statDate"], keep="last").sort_values("statDate")
+            df = df.drop_duplicates(
+                subset=["statDate"], keep="last").sort_values("statDate")
         target.parent.mkdir(parents=True, exist_ok=True)
         df.to_parquet(target, index=False)
         done.extend([[y, q] for (y, q) in need])
@@ -262,7 +264,8 @@ def status_report(state: Dict[str, Any]) -> None:
         part = sum(1 for v in cs.values() if v["st"] == "partial")
         fail = sum(1 for v in cs.values() if v["st"] == "failed")
         pend = len(all_codes()) - done - part - fail
-        print("  %-9s %6d %5d %5d %5d" % (table, done, part, pend, max(fail, 0)))
+        print("  %-9s %6d %5d %5d %5d" %
+              (table, done, part, pend, max(fail, 0)))
     print("  今天已用：%d 次（预算 %d）" % (today_used(state), FUNDAMENTAL_DAILY_BUDGET))
 
 
@@ -273,7 +276,8 @@ def main() -> None:
     ap.add_argument("--since", type=int, default=2015, help="起始年份")
     ap.add_argument("--priority", default="index", choices=["index", "code"])
     ap.add_argument("--codes", default="", help="逗号分隔，手动指定一批（调试用）")
-    ap.add_argument("--daily-budget", type=int, default=FUNDAMENTAL_DAILY_BUDGET)
+    ap.add_argument("--daily-budget", type=int,
+                    default=FUNDAMENTAL_DAILY_BUDGET)
     ap.add_argument("--limit", type=int, default=0, help="本次最多处理多少只（0=不限）")
     ap.add_argument("--retry-failed-first", action="store_true", default=True)
     ap.add_argument("--status", action="store_true", help="只看进度，不下数据")
@@ -312,7 +316,8 @@ def main() -> None:
           % (per_stock, per_stock * 0.31), flush=True)
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    logpath = LOG_DIR / ("fundamental_%s.jsonl" % datetime.now().strftime("%Y%m%d_%H%M%S"))
+    logpath = LOG_DIR / ("fundamental_%s.jsonl" %
+                         datetime.now().strftime("%Y%m%d_%H%M%S"))
 
     t_start = time.time()
     f = Fetcher(state, logpath.open("a", encoding="utf-8"), args.daily_budget)
@@ -338,7 +343,8 @@ def main() -> None:
                         st = "budget"
                         cs["st"] = "partial" if cs["done"] else "pending"
                         break
-                    cs["st"] = "done" if not missing_quarters(cs["done"], grid) else "partial"
+                    cs["st"] = "done" if not missing_quarters(
+                        cs["done"], grid) else "partial"
                     cs["err"] = ""
                 cs = todo[0][1]
             except Exception as e:
@@ -362,7 +368,8 @@ def main() -> None:
                 save_state(state)
                 print("  今日预算用完：已处理 %d 只，明天接着跑" % done_n)
                 break
-            cs["st"] = "done" if not missing_quarters(cs["done"], grid) else "partial"
+            cs["st"] = "done" if not missing_quarters(
+                cs["done"], grid) else "partial"
             cs["err"] = ""
             done_n += 1
             save_state(state)
