@@ -1,0 +1,28 @@
+# 精确版本锁定 —— CI 优先读这个文件（ci.yml: "if [ -f requirements.lock ]"）。
+# 本地开发仍用 requirements.txt（宽松区间 + 人读的依赖说明）。
+#
+# 为什么需要它：pandas>=1.3.0 没有上界 ⇒ CI 每次都装最新版。
+#   2026-11-28 实测：CI 装到 pandas 3.0，官方变更「datetime 默认分辨率
+#   从纳秒改为微秒」，于是 bdate_range 返回 us；本地 2.3.3 返回 ns。
+#   merge 分支统一成 ns、补列分支保留 us ⇒ 同一批文件 schema 不一致，
+#   表现为「本地全绿、CI 红」（qa/test_clean_to_disk.py 抓到）。
+#   代码已改成显式 astype("datetime64[ns]")，但版本仍需锁住：否则 CI 可预测性为零。
+#
+# ⚠️ 这是【有意】停留在 pandas 2.x —— 代码里的 as_unit("ns") 等假设是 2.x 口径。
+#    迁移到 3.0 需要独立评估（copy-on-write 默认开启等一大堆 breaking change），
+#    不是一个 lock 文件能带过的事。
+#
+# 更新方式（改完跑一遍全量测试再提交）：
+#   pip list --format=freeze | grep -iE "^(baostock|pandas|numpy|pyarrow|duckdb|pyyaml|loguru|matplotlib|requests)=="
+#
+# 只锁直接依赖：传递依赖（python-dateutil/pytz/contourpy 等）不参与数值计算，
+# 让 pip 自行解析，避免 lock 文件几百行、且混入开发机的无关包。
+baostock==0.9.4
+pandas==2.3.3
+numpy==2.3.5
+pyarrow==21.0.0
+duckdb==1.5.5
+PyYAML==6.0.3
+loguru==0.7.3
+matplotlib==3.10.6
+requests==2.32.5
