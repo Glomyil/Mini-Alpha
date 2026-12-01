@@ -142,3 +142,28 @@ def test_attrs_none_branch_reports_zero_rows_with_fundamental():
     assert a["fund_present"] is False
     assert a["rows_with_fundamental"] == 0
     assert len(a["fund_cols_all_nan"]) == 43      # 42 个值列 + statDate
+
+
+# ── datetime 单位归一（CI 抓到，2026-11-28）──────────────
+def _price_us(*days):
+    """和 _price 一样，但 date 显式降成 us —— 模拟 pandas 版本差异。"""
+    idx = pd.DatetimeIndex(pd.to_datetime(list(days))).as_unit("us")
+    return pd.DataFrame({"date": idx, "hfq_close": 1.0, "hfq_open": 1.0})
+
+
+def test_date_unit_is_ns_on_both_branches_when_input_is_us():
+    """输入 date 是 us 时，两个分支都必须产出 ns —— 同一批文件的 schema 必须一致。
+
+    CI 实测：pandas 的 bdate_range 在不同版本给 ns / us。
+    merge 分支会把 join key 统一成 ns，补列分支原样保留 ⇒ 一半 ns 一半 us，
+    下游 panel 要 concat / merge_asof 会直接炸。所以单位必须写死，不能依赖默认。
+    """
+    px = _price_us("2020-01-02", "2020-01-03")
+    assert str(px["date"].dtype) == "datetime64[us]", "夹具前提：输入确实是 us"
+
+    no_fund = MD.merge(px, None)
+    with_fund = MD.merge(px, _fund(["2020-01-02"]))
+
+    assert str(no_fund["date"].dtype) == "datetime64[ns]"
+    assert str(with_fund["date"].dtype) == "datetime64[ns]"
+    assert no_fund["date"].dtype == with_fund["date"].dtype, "两个分支的 date 单位必须一致"

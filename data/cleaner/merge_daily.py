@@ -15,6 +15,13 @@ def merge(price_df: pd.DataFrame, fund_df: pd.DataFrame | None) -> pd.DataFrame:
     out = price_df.copy()
     n_rows = len(out)
 
+    # date 统一成 ns —— 两个分支的 datetime 单位会不同：
+    #   补列分支原样保留输入的 dtype；merge 分支会被 pandas 统一成 ns。
+    #   而 cleaner_daily 每只文件的 schema 必须一致（下游 panel 要 concat）。
+    #   ⚠️ 不写死就会随 pandas 版本漂移：bdate_range 在 2.x 给 ns、在别的版本给 us
+    #      ⇒ 同一批文件一半 ns 一半 us，merge_asof 会直接 MergeError。
+    out["date"] = out["date"].astype("datetime64[ns]")
+
     if fund_df is None:
         for c in cols:
             out[c] = pd.NaT if (
