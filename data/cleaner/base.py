@@ -1,7 +1,12 @@
 import pandas as pd
 import yaml as yml
-REQUIRED_COLUMNS = ["date", "open", "high",
-                    "low", "close", "volume"]  # 通过定义变量来保证正常运行
+# 行情表的最低必需列。后 4 个是【抓取层原始字段】，不是清洗产物 ——
+#   ① 清洗要用它们：amount 算 amihud、tradestatus/isST 判停牌与涨跌停、
+#      back_adj_factor 算 hfq_close，缺一个都算不出来；
+#   ② health_check.py 的「合法列全集」= REQUIRED_COLUMNS | COLUMN_WHITELIST，
+#      它们两边都不在就会一直被报成 extra（实测 4 条误报，2026-12-02）。
+REQUIRED_COLUMNS = ["date", "open", "high", "low", "close", "volume",
+                    "amount", "tradestatus", "isST", "back_adj_factor"]
 
 # 财务事件表（data/storage/fundamental_event/{code}.parquet）的必需列。
 # ⚠️ 只有这两个是结构性的：其余 37 列全缺也合法（某只票可能只下了 profit 一张表）。
@@ -65,9 +70,9 @@ COLUMN_WHITELIST = {  # 在进行数据清洗时有时候会计算出新的指�
 
     # ── 抓取层新增的估值四列（2026-11-23）──
     # 都是 baostock 日 K 线直接返回的【时点值】，我们不做任何计算。
-    # ⚠️ 口径：基于【未复权价格】，绝不能和 hfq_close 混用 ——
-    #    复权价是"按今天口径回推的历史价"，和当时的股本/净资产不匹配。
-    # ⚠️ 登记在这里是为了 ops/health_check.py 的"合法列全集"
+    #     口径：基于【未复权价格】，绝不能和 hfq_close 混用 ——
+    #     复权价是"按今天口径回推的历史价"，和当时的股本/净资产不匹配。
+    #     登记在这里是为了 ops/health_check.py 的"合法列全集"
     #    （health_check.py:54 REGISTERED_COLS = REQUIRED_COLUMNS | COLUMN_WHITELIST），
     #    不是为了 pipeline.check_new_columns —— 那个只看"环节新增的列"。
     "peTTM":                   "抓取层新增：滚动市盈率（时点值，未复权价口径）",
@@ -77,9 +82,9 @@ COLUMN_WHITELIST = {  # 在进行数据清洗时有时候会计算出新的指�
 
     # ── 财务数据摊平后的结构列（2026-11-27，T-6.2）──
     # 由 fundamental_fill 从事件宽表（47 行 × 39 列）摊到交易日，产出 72 列里的 43 列财务侧。
-    # ⚠️ 逐列口径不在本表重复：32 个指标的定义见 data/fundamental_merge.py 的 CALIBER，
+    #    逐列口径不在本表重复：32 个指标的定义见 data/fundamental_merge.py 的 CALIBER，
     #    可见性规则（五个 pubDate 各自 as-of、禁止跨期填充）见 PITFALLS #33 / #34。
-    # ⚠️ 32 个指标列暂未登记 —— 等全库财务数据下载完成、列名稳定后再按组补上。
+    #    32 个指标列暂未登记 —— 等全库财务数据下载完成、列名稳定后再按组补上。
     #    在那之前 ops/health_check.py 会把它们报成 extra，属预期。
     "statDate":                "财务摊平：该行的报告期（= pubDate_max 对应那一期）",
     "pubDate_profit":          "财务摊平：利润表最后一次公告日（五表各自 as-of，见 #33）",
@@ -92,8 +97,46 @@ COLUMN_WHITELIST = {  # 在进行数据清洗时有时候会计算出新的指�
     "lag_balance":             "财务摊平：交易日 − pubDate_balance",
     "lag_operation":           "财务摊平：交易日 − pubDate_operation",
     "lag_cashflow":            "财务摊平：交易日 − pubDate_cashflow",
-
-    # ⚠️ 仅期频中间产物：【不会】进 cleaner_daily ——
+    
+    #————财务数据具体抓取的结果，包含了32个具体的指标————#
+    #公司自身季度盈利能力：
+    "roeAvg":                  "净资产收益率:归属母公司股东净利润/[(期初归属母公司股东的权益+期末归属母公司股东的权益)/2]*100%",
+    "npMargin":                "销售净利率:净利润/营业收入*100%",
+    "gpMargin":                "销售毛利率:毛利/营业收入100%=(营业收入-营业成本)/营业收入100%",
+    "netProfit":              "净利润",
+    "epsTTM":                  "每股收益",
+    "MBRevenue":               "主营营业收入",
+    "totalShare":              "总股本",
+    "liqaShare":               "流通股本",
+    #公司自身季频盈利能力:
+    "YOYEquity":               "净资产同比增长率：(本期净资产 − 上年同期) / |上年同期| · 小数",
+    "YOYAsset":                "总资产同比增长率：总资产增速",
+    "YOYNI":                   "净利润同比增长率：净利润增速",
+    "YOYEPSBasic":             "基本每股收益同比增长率：基本每股收益增速",
+    "YOYPNI":                  "归属母公司股东净利润同比增长率：归属母公司股东净利润增速",
+    #公司自身季频总资产负债：
+    "currentRatio":            "资产流动比率：流动资产 / 流动负债",
+    "quickRatio":              "资产速动比率：(流动资产−存货净额) / 流动负债",
+    "cashRatio":               "现金比率：(货币资金+交易性金融资产) / 流动负债",
+    "YOYLiability":            "总负债同比增长率：总负债增速",
+    "liabilityToAsset":        "资产负债率：负债总额 / 资产总额（杠杆率）",
+    "assetToEquity":           "权益乘数：资产总额 / 股东权益 = 1/(1−资产负债率)",
+    #公司自身季频运运营能力：
+    "NRTurnRatio":             "应收账款周转率：营业收入 / 平均应收 · 次",
+    "NRTurnDays":              "应收账款周转天数：应收周转天数（分母 90/180/270/360）",
+    "INVTurnRatio":            "存货周转率：营业成本 / 平均存货 · 次",
+    "INVTurnDays":             "存货周转天数：存货周转天数",
+    "CATurnRatio":             "流动资产周转率：营业总收入 / 平均流动资产 · 次",
+    "AssetTurnRatio":          "总资产周转率：营业总收入 / 平均总资产 · 次",  
+    #公司自身季频现金流：
+    "CAToAsset":               "流动资产除以总资产：流动资产 / 总资产",
+    "NCAToAsset":              "非流动资产除以总资产：非流动资产 / 总资产（与上行相加应 = 1）",
+    "tangibleAssetToAsset":    "有形资产除以总资产：有形资产 / 总资产",
+    "ebitToInterest":          "以获利息倍数：息税前利润 / 利息费用 · 倍",
+    "CFOToOR":                 "经营活动产生的现金流量净额除以营业总收入：经营现金流净额 / 营业收入",
+    "CFOToNP":                 "经营性现金净流量除以净利润：经营现金流净额 / 净利润（净利为负时符号翻转）",
+    "CFOToGr":                 "经营性现金净流量除以营业总收入：经营现金流净额 / 营业总收入",
+    #    仅期频中间产物：【不会】进 cleaner_daily ——
     #    fundamental_fill 按 output_columns() 从零建表，不在清单里的一律丢。
     #    登记它是为了让 pipeline.check_new_columns 不每票打一条同样的告警（5,477 条噪音）。
     #    它的记录在 fund_quality 的 attrs（fixed / fix_rate）里。

@@ -27,7 +27,7 @@ A股财务（季频）下载器 —— baostock 官方接口，清单驱动 + �
   data/storage/fundamental_state.json
   data/logs/fundamental_YYYYmmdd_HHMMSS.jsonl
 """
-# 这里的数据只支撑接近3-4个月的公司具体的业务表现，实际上只用于分析具体公司的微观结构，以价值投资的视角审视股票和进.行估值#
+# 这里的数据只支撑接近3-4个月的公司具体的业务表现，实际上只用于分析具体公司的微观结构，以价值投资的视角审视股票和进行估值#
 from __future__ import annotations
 
 import argparse

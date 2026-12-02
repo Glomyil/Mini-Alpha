@@ -233,7 +233,6 @@ def test_fund_chain_failure_is_counted_as_failed(tmp_path):
     assert m["fund_present"] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="32 个财务指标列待登记 —— 等全库财务数据下完、列名稳定后再补")
 def test_all_output_columns_are_registered(tmp_path):
     """产物文件的每一列都必须在 REQUIRED_COLUMNS ∪ COLUMN_WHITELIST 里。
 
