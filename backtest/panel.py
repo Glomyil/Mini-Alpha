@@ -13,6 +13,16 @@ IND_SRC = Path("data/storage/industry_snapshot")   # T-6.1：按调仓日的行�
 IND_MAP = Path("data/storage/industry_map.parquet")  # 行业字符串 → 稳定编号（跨重建不变）
 _MV_WARNED = [False]   # float_mv 缺失只警告一次（5476 只票别刷屏）
 _ST_WARNED = [False]   # isST 缺列也只警告一次
+# 面板要带上的财务指标（由 fundamental_fill 从事件宽表摊到日频）。
+#   加/减列只改这一行 —— FIELDS 和 _PANEL_COLS 都从它派生，不会漏。
+#   选这 6 个的依据：学术上最常用 + 覆盖率 >95% + 口径明确（实测 2026-12-02）。
+FUND_COLS = ["gpMargin",        # 毛利/营业收入 —— Novy-Marx (2013) 毛利因子
+             "roeAvg",          # 归母净利/平均归母权益 —— 盈利质量
+             "liabilityToAsset",# 负债/资产 —— 杠杆率（覆盖率 99.0% 最高）
+             "epsTTM",          # 归母净利TTM/总股本 —— 可算 EP
+             "YOYNI",           # 净利润同比 —— 成长
+             "AssetTurnRatio"]  # 营业总收入/平均总资产 —— 运营效率
+
 FIELDS = ["hfq_close", "hfq_open", "ret_1d_hfq",
           "can_trade", "amount", "reason",
           # 2026-11-04（T-6.1）：中性化所需的两张原料表
@@ -22,7 +32,7 @@ FIELDS = ["hfq_close", "hfq_open", "ret_1d_hfq",
           #   不是数据事实）；但研究层原先连 isST 都看不到 ⇒ 想剔也剔不了。补上这张表。
           "is_st",
           # 2026-11-27（P7）：价值因子 EP = 1/peTTM 的原料（抓取层时点值，未复权价口径）
-          "peTTM"]
+          "peTTM"] + FUND_COLS
 _SELF = Path(__file__)                            # 判断"缓存是不是比这份代码新"
 
 # 面板真正用到的 11 列。cleaner_daily 带上 42 个财务列后（T-6.2），
@@ -30,7 +40,7 @@ _SELF = Path(__file__)                            # 判断"缓存是不是比这
 _PANEL_COLS = ["date", "hfq_close", "hfq_open", "ret_1d_hfq", "float_mv",
                "is_suspended", "is_price_bad",
                "flag_open_limit_up", "flag_open_limit_down", "isST", "amount",
-               "peTTM"]
+               "peTTM"] + FUND_COLS
 
 
 def _reason_of(no_susp, no_bad, has_px, lim_up, lim_dn):
@@ -110,7 +120,21 @@ def _build_industry_wide(ref: pd.DataFrame):
 def build_panels(files):
     print(f"  开始重建面板：{len(files):,} 只 × {len(FIELDS)} 张表，约 30–90 秒（别中断）…")
     # """读 cleaner_daily → 6 张宽表（不做清洗、不落盘）"""
+    # 前置契约检查：cleaner_daily 必须是【按当前清洗链】产出的。
+    # 缺列就明确报错 —— 否则会在下面某个 d["..."] 抛没头没脑的 KeyError: 'peTTM'，
+    # 看不出要干什么（2026-12-02 实测：产物停留在 25 列，缺 peTTM 和 6 个财务列）。
+    _need = [c for c in _PANEL_COLS if c != "date"]
+    _have = set(pd.read_parquet(files[0]).columns)
+    _miss = [c for c in _need if c not in _have]
+    if _miss:
+        raise ValueError(
+            f"cleaner_daily 缺 {len(_miss)} 列：{_miss[:6]}"
+            f"{'…' if len(_miss) > 6 else ''}\n"
+            f"  ⇒ 产物不是当前清洗链产出的（列数 {len(_have)}），先重跑：\n"
+            f"     python -m data.cleaner.clean_to_disk --start 2015-01-01 --end 2026-12-31")
+
     c_l, o_l, r_l, t_l, a_l, rs_l, mv_l, st_l, pe_l = [], [], [], [], [], [], [], [], []  # 想新建宽表就自己往等式左
+    fund_l = {c: [] for c in FUND_COLS}
     for p in files:
         # 列投影：只读 _PANEL_COLS。实测 1.36×（200 文件 0.55s → 0.41s，当前 25 列）。
         # ⚠️ 不要先 read_schema 再读：那要多开一次文件，实测反而慢 2.7×
@@ -152,6 +176,12 @@ def build_panels(files):
         #     fillna(0) 会让 EP 变成 inf/巨大值，直接污染横截面排名。
         pe_l.append(pd.Series(pd.to_numeric(d["peTTM"], errors="coerce").to_numpy(),
                               index=idx, name=p.stem))
+        # ④d 财务指标：由 fundamental_fill 摊到日频，同一期的值连续 60+ 个交易日不变。
+        #     ⚠️ 公告日之前一律 NaN —— PIT 口径的正确表现，不是缺口，禁止 ffill。
+        for c in FUND_COLS:
+            fund_l[c].append(pd.Series(
+                pd.to_numeric(d[c], errors="coerce").to_numpy(),
+                index=idx, name=p.stem))
         # 五个输入各转一次 numpy，can_trade 和 reason 复用（别重复 to_numeric ✓）
         no_susp = pd.to_numeric(
             d["is_suspended"], errors="coerce").fillna(1).to_numpy() == 0
@@ -215,12 +245,15 @@ def build_panels(files):
             # 流通市值：NaN 必须留着（停牌/无 turn 日），不许 fillna(0) —— 明天取 ln 时才知道哪些要剔
             "float_mv":   pd.concat(mv_l, axis=1).sort_index().astype("float32"),
             # ST 状态（bool）。缺格一律当 False：宁可把未知当"正常股票"（与清洗层一致，
+            #   清洗层也没剔 ST），也不要把"未知"当 ST 而凭空缩池 —— 后者会静默改变股票池。
+            "is_st":      pd.concat(st_l, axis=1).sort_index().eq(1),
             # 市盈率 TTM（时点值）。价值因子用它算 EP = 1/peTTM ——
             #   用 EP 而不是 PB 的倒数，是 Liu-Stambaugh-Yuan (2019) 对 A 股的关键改动。
             #   亏损股（peTTM 为空/≤0）留 NaN，不进排名。
             "peTTM":      pd.concat(pe_l, axis=1).sort_index().astype("float32"),
-            #   清洗层也没剔 ST），也不要把"未知"当 ST 而凭空缩池 —— 后者会静默改变股票池。
-            "is_st":      pd.concat(st_l, axis=1).sort_index().eq(1)}
+            # 财务指标：NaN 是【正确值】（公告日之前不可见），禁止 ffill（PITFALLS #34）。
+            **{c: pd.concat(fund_l[c], axis=1).sort_index().astype("float32")
+               for c in FUND_COLS}}
 
     # 行业宽表的数据源是【按日的调仓日快照】，不是每股 parquet ⇒ 单独摊平，
     #   没有快照就跳过（T-6.1 是分步抓的，允许暂时缺失），只 warning 不报错。

@@ -240,3 +240,24 @@ def test_kline_numeric_loop_uses_the_single_source_list():
         f"fetch_kline 又手写了数值列 {handwritten} —— 应该遍历 _NUMERIC_FIELDS，"
         f"否则加字段时会漏转、且 missing_fields 会无限判'要修'")
     assert used_constant, "fetch_kline 里没有遍历 _NUMERIC_FIELDS 的循环"
+
+
+def test_fund_cols_are_projected_into_panel():
+    """FUND_COLS 的每一列都必须在 _PANEL_COLS 和 FIELDS 里。
+
+    build_panels 用 `for c in FUND_COLS: d[c]` 循环读这些列，
+    所以上面那条 AST 守卫（扫 d["字面量"]）**看不见它们** —— 本条补上那个缺口。
+
+    两处失败的含义不同：
+      · 不在 _PANEL_COLS ⇒ 列投影读不到 ⇒ 面板整列 NaN（而且不报错）
+      · 不在 FIELDS      ⇒ 缓存身份不变 ⇒ 加了列也不会重建，读到的是旧缓存
+    """
+    from backtest import panel as PN
+
+    missing_proj = [c for c in PN.FUND_COLS if c not in PN._PANEL_COLS]
+    assert not missing_proj, (
+        f"FUND_COLS 这些列没进 _PANEL_COLS —— 列投影会静默读不到: {missing_proj}")
+
+    missing_fields = [c for c in PN.FUND_COLS if c not in PN.FIELDS]
+    assert not missing_fields, (
+        f"FUND_COLS 这些列没进 FIELDS —— 缓存身份不变，加了列也不会重建: {missing_fields}")
