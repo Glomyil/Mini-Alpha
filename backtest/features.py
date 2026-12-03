@@ -131,8 +131,13 @@ def amihud(panels, n):
     _warm(amihud, f, n)
     return f
 
+def raw(panels, col):
+    return panels[col].astype("float32")
 
-FEATURES = {"ret": ret, "vol": vol, "ma_dev": ma_dev, "amihud": amihud}
+
+FEATURES = {"ret": ret, "vol": vol, "ma_dev": ma_dev, "amihud": amihud, "raw":raw }
+
+
 
 if __name__ == "__main__":
     # 冒烟：最小假面板（4 天 × 3 只），四张表用**真键名**，停牌 / 干净 / 晚上市 三种形态都放进去

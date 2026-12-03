@@ -12,6 +12,7 @@ from __future__ import annotations
 
 
 FACTORS = {
+    #———————————量价类因子，用于进行微观分析——————————#
     "rev_5d":     {"fn": lambda f, p: f["ret_5"], "sign": -1,
                    "needs": [("ret", {"n": 5})], "note": "5 日反转"},
 
@@ -33,6 +34,30 @@ FACTORS = {
 
     "amihud_20d":  {"fn": lambda f, p: f["amihud_20"], "sign": +1,
                    "needs": [("amihud", {"n": 20})], "requires": ["amount"], "note": "非流动性"},
+     #——————————财务类因子，用于基本面分析————————#
+    "fin_roe":    {"fn": lambda f, p: f["raw_roeAvg"], "sign": +1,
+                   "needs": [("raw", {"col": "roeAvg"})],
+                   "requires": ["roeAvg"], "note": "ROE：归母净利/平均归母权益"},
+
+    "fin_gpm":    {"fn": lambda f, p: f["raw_gpMargin"], "sign": +1,
+                   "needs": [("raw", {"col": "gpMargin"})],
+                   "requires": ["gpMargin"], "note": "毛利率（Novy-Marx 2013 毛利因子）"},
+
+    "fin_yoyni":  {"fn": lambda f, p: f["raw_YOYNI"], "sign": +1,
+                   "needs": [("raw", {"col": "YOYNI"})],
+                   "requires": ["YOYNI"], "note": "净利润同比增速"},
+
+    "fin_lev":    {"fn": lambda f, p: f["raw_liabilityToAsset"], "sign": -1,
+                   "needs": [("raw", {"col": "liabilityToAsset"})],
+                   "requires": ["liabilityToAsset"], "note": "资产负债率（高=风险，故 sign=-1）"},
+
+    "fin_eps":    {"fn": lambda f, p: f["raw_epsTTM"], "sign": +1,
+                   "needs": [("raw", {"col": "epsTTM"})],
+                   "requires": ["epsTTM"], "note": "每股收益 TTM"},
+
+    "fin_turn":   {"fn": lambda f, p: f["raw_AssetTurnRatio"], "sign": +1,
+                   "needs": [("raw", {"col": "AssetTurnRatio"})],
+                   "requires": ["AssetTurnRatio"], "note": "总资产周转率"},
 
     # 因子格式示例：（以后自己往里加）
     # "rev_5d": {"fn": lambda f, p: f["ret_5"], "sign": -1,
