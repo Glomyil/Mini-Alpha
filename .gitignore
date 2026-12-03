@@ -96,3 +96,7 @@ sandbox/out/
 开发日志.md
 PITFALLS.md
 TECH_DEBT.md
+# 研究文档与参考文献（二进制，不进版本控制）
+docs/*.pdf
+docs/*.docx
+docs/*.docx.bak

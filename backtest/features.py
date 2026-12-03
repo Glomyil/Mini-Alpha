@@ -132,6 +132,10 @@ def amihud(panels, n):
     return f
 
 def raw(panels, col):
+#直接取面板里已摊平的列（财务因子零计算）。
+#astype 默认 copy=True —— 其余 FEATURES 都返回新对象，下游可以假设
+#「拿到手就能随便改」。返回引用会让中性化原地污染面板缓存，且不报错。
+#不做 ffill —— 公告日之前 NaN 是 PIT 口径的正确表现（PITFALLS #34）。
     return panels[col].astype("float32")
 
 

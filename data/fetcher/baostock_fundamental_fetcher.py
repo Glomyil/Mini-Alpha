@@ -14,8 +14,8 @@ A股财务（季频）下载器 —— baostock 官方接口，清单驱动 + �
   4. 落盘：data/storage/fundamental/{table}/{code}.parquet（每股一文件，与 stock_daily 同构）
   5. 每日日志：data/logs/fundamental_YYYYmmdd_HHMMSS.jsonl
 
-#   ⚠️ 必须用 -m（模块形式）跑，不要用 python data/fetcher/xxx.py：
-#      python 路径/x.py 会把 sys.path[0] 设成 data/fetcher/，项目根不在里面 ⇒ import config 直接挂
+#    必须用 -m（模块形式）跑，不要用 python data/fetcher/xxx.py：
+#    python 路径/x.py 会把 sys.path[0] 设成 data/fetcher/，项目根不在里面 ⇒ import config 直接挂
 用法(示例):
   python -m data.fetcher.baostock_fundamental_fetcher --status
   python -m data.fetcher.baostock_fundamental_fetcher --table profit --priority index
