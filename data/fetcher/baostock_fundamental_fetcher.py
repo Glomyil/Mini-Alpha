@@ -66,6 +66,10 @@ TABLES: Dict[str, str] = {
 # 报告期披露缓冲：季度结束后至少 N 天才去问（避免问一个还没披露的期）
 DISCLOSE_LAG_DAYS = 30
 
+# 单次请求的实际耗时（秒）= sleep 均值 + 网络往返。
+#   原来两处硬编码 0.31，sleep 一改 ETA 就全错 ⇒ 改成派生值（0.25+0.06=0.31 是它的来历）。
+PER_REQ_SEC = FUNDAMENTAL_SLEEP + 0.06
+
 
 # ────────────────────────── 纯函数（可单测） ──────────────────────────
 
@@ -152,6 +156,22 @@ def code_state(state: Dict[str, Any], table: str, code: str) -> Dict[str, Any]:
 
 # ────────────────────────── 下载 ──────────────────────────
 
+# baostock 错误码：10001011 = IP/账号被列入黑名单。
+#   ⚠️ 它以 10001 开头，会和「未登录 10001001」撞进同一个 startswith 分支
+#   ⇒ 必须先判黑名单、再判未登录。顺序写反的后果：每次重登都算一次请求，
+#     越撞封得越久（stock_fetcher 那边早就按「不可重试」处理了）。
+BLACKLIST_CODE = "10001011"
+
+
+class Blacklisted(RuntimeError):
+    """账号/IP 被 baostock 拉黑。不可重试，必须人工去官方 QQ 群申请解除。"""
+
+
+def _is_blacklisted(msg) -> bool:
+    s = str(msg)
+    return BLACKLIST_CODE in s or "黑名单" in s
+
+
 class Fetcher:
     def __init__(self, state: Dict[str, Any], logf, budget: int):
         self.state = state
@@ -165,8 +185,12 @@ class Fetcher:
         import baostock as bs
         self.bs = bs
         r = bs.login()
+        if _is_blacklisted("%s %s" % (r.error_code, r.error_msg)):
+            raise Blacklisted("IP 已加入黑名单（%s %s）—— 去官方 QQ 群求助解封"
+                              % (r.error_code, r.error_msg))
         if r.error_code != "0":
-            raise RuntimeError("baostock login 失败: %s" % r.error_msg)
+            raise RuntimeError("baostock login 失败: %s %s"
+                               % (r.error_code, r.error_msg))
 
     def logout(self):
         try:
@@ -212,6 +236,10 @@ class Fetcher:
                     rows.append(dict(zip(rs.fields, rs.get_row_data())))
                 return rows
             last = "%s: %s" % (rs.error_code, rs.error_msg)
+            if _is_blacklisted(last):
+                # 必须排在下面 10001 分支【前面】：10001011 也以 10001 开头
+                raise Blacklisted("baostock 返回黑名单码（%s）：停止本轮，"
+                                  "继续请求只会延长封禁" % rs.error_code)
             if str(rs.error_code).startswith("10001"):   # 未登录 / 会话失效
                 self.relogin()
                 continue
@@ -232,9 +260,14 @@ class Fetcher:
         target = FUNDAMENTAL_DIR / table / (code + ".parquet")
         old = pd.read_parquet(target) if target.exists() else pd.DataFrame()
         # 以【落盘文件】为准：状态文件可能被删/换机器，但 parquet 里的 statDate 不会骗人
+        #   ⚠️ 必须原地改 done[:]，不能写 done = [...]：done 就是调用方持有的
+        #      state["tables"][table][code]["done"]。重新绑定会让下面 done.extend(...)
+        #      只写进这个局部 list，状态里永远记不住进度 ⇒ 每次重启都从同一个
+        #      need 重抓，请求数一模一样，且永远不会从队列头消失（2026-12-07 实测：
+        #      sh.603303 的 profit 卡在 done=0/partial，每次固定重抓 8 次）。
         if not done and not old.empty and "statDate" in old.columns:
-            done = [[int(sd[:4]), (int(sd[5:7]) + 2) // 3]
-                    for sd in old["statDate"].astype(str)]
+            done[:] = [[int(sd[:4]), (int(sd[5:7]) + 2) // 3]
+                       for sd in old["statDate"].astype(str)]
         need = missing_quarters(done, grid)
         if not need:
             return "done", 0
@@ -313,7 +346,7 @@ def main() -> None:
           % (per_stock, per_day, len(codes) / per_day))
 
     print("  提示：每只票约 %d 次请求、约 %.0f 秒；每只都会打一行，不会卡住"
-          % (per_stock, per_stock * 0.31), flush=True)
+          % (per_stock, per_stock * PER_REQ_SEC), flush=True)
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logpath = LOG_DIR / ("fundamental_%s.jsonl" %
@@ -321,7 +354,10 @@ def main() -> None:
 
     t_start = time.time()
     f = Fetcher(state, logpath.open("a", encoding="utf-8"), args.daily_budget)
-    f.login()
+    try:
+        f.login()
+    except Blacklisted as e:
+        raise SystemExit("  ⛔ %s" % e)
     done_n = 0
     try:
         for code in codes:
@@ -347,6 +383,13 @@ def main() -> None:
                         cs["done"], grid) else "partial"
                     cs["err"] = ""
                 cs = todo[0][1]
+            except Blacklisted as e:
+                # 黑名单是【账号级】故障，不是这只票的错：不许记 att，否则整份清单
+                # 会被逐个标成 failed（现状：每只票烧 1 次请求 + att+1，烧到预算耗尽）
+                print("  ⛔ %s" % e)
+                print("  本轮停止，进度已保存；解封后直接重跑同一条命令")
+                save_state(state)
+                break
             except Exception as e:
                 # 网络层故障不算这只票的错：att 跨运行累积，三次抖动就把它永久跳过（
                 # main 里 att >= MAX_RETRIES 就直接 continue）—— 27 天的活会静默留数据洞。
@@ -376,7 +419,7 @@ def main() -> None:
             _el = time.time() - t_start
             _used = today_used(state)
             _left_req = max(0, args.daily_budget - _used)
-            _eta_h = _left_req * 0.31 / 3600
+            _eta_h = _left_req * PER_REQ_SEC / 3600
             print("  [%3d] %-11s ✓ 本次 %3d 次 ｜ 今日 %5d/%d ｜ 已用 %5.1f 分 ｜ 今日剩余约 %.1f 时"
                   % (done_n, code, n, _used, args.daily_budget, _el / 60, _eta_h),
                   flush=True)

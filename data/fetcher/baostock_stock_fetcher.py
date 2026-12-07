@@ -104,9 +104,23 @@ _MISSING_STATUS_FILL: int = 0
 # baostock 会话(每进程独立 login/logout)
 # ============================================================================
 
+# baostock 错误码：10001011 = IP/账号被列入黑名单（判定函数在下面「错误码分类」一节）。
+#   ⚠️ 它以 10001 开头，会和「未登录 10001001」撞进同一个前缀判断。
+#   ⚠️ _login_retry 对任何异常都退避重试 8 次（封顶 15s/次），而每次重试都是一次
+#      登录请求 ⇒ 黑名单必须在这里当场抛出，且不许被重试。
+BLACKLIST_CODE = "10001011"
+
+
+class Blacklisted(RuntimeError):
+    """账号/IP 被 baostock 拉黑。不可重试，必须人工去官方 QQ 群申请解除。"""
+
+
 def _login() -> Any:
     import baostock as bs
     lg = bs.login()
+    if _is_blacklisted(f"{lg.error_code} {lg.error_msg}"):
+        raise Blacklisted(f"IP 已加入黑名单（{lg.error_code} {lg.error_msg}）"
+                          "—— 去官方 QQ 群求助解封")
     if lg.error_code != "0":
         raise ConnectionError(f"baostock login failed: {lg.error_code} {lg.error_msg}")
     return bs
@@ -443,6 +457,8 @@ def _login_retry(retries: int = 8, base_sleep: float = 1.0) -> Any:
     for i in range(retries):
         try:
             return _login()
+        except Blacklisted:
+            raise          # 黑名单不可重试：重试只会延长封禁，还白烧 8 次登录
         except Exception as e:  # noqa: BLE001
             last = e
             time.sleep(min(base_sleep * (2 ** i), 15.0))
@@ -482,6 +498,10 @@ def run_codes(codes: List[str], start: str, end: str, resume: bool,
     """
     try:
         bs = _login_retry()
+    except Blacklisted as e:
+        # 黑名单不是「服务器繁忙」：整段记 error 没有意义（还会把日志文件截断重写）
+        print(f"[{label}] ⛔ {e} —— 未发出任何请求，直接停手", flush=True)
+        return {"aborted_blacklist": 1}
     except Exception as e:  # noqa: BLE001
         # 服务器长时间拒连: 整段标记 error 并优雅退出(父进程汇总, 重跑续传)
         with open(log_path, "w", encoding="utf-8") as logf:
@@ -611,6 +631,10 @@ def run_codes(codes: List[str], start: str, end: str, resume: bool,
                 else:
                     consec_errors = 0
                 time.sleep(random.uniform(0.5 * sleep_s, 1.5 * sleep_s))  # 风控友好间隔
+    except Blacklisted as e:
+        # 跑到一半被拉黑：已经写完的行留着，剩下的交给「解封后重跑续传」
+        print(f"[{label}] ⛔ {e} —— 停止本片段，已写日志保留", flush=True)
+        summary["aborted_blacklist"] = summary.get("aborted_blacklist", 0) + 1
     finally:
         _logout(bs)
     return summary
