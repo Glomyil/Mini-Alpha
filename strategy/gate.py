@@ -11,7 +11,7 @@ from backtest.factors import FACTORS
 from backtest.metrics import _norm_p ,exec_dates,newey_west_se,nw_lags
 from backtest.neutralize import neutralize
 from backtest.panel import load_panels
-from backtest.weights import build_target_weights 
+from backtest.weights import build_target_weights
 from config.research_spec import load_spec
 
 REPORTS = Path("reports")
@@ -20,7 +20,7 @@ BENCH = ("MKT","SMB","VMG")
 #口径常量，用于标注当前基准回归处理参数
 DROP_SMALLEST = 0.30   #CH-3处理流程：剔除市值中最小的30%
 MIN_NAMES = 100  #每期股票计算的赤字的下限，低于它的就会直接报错
-RF_ANNUAL = 0.0  #无风险利率 
+RF_ANNUAL = 0.0  #无风险利率
 MIN_PERIODS = 36 #少于这么多个调仓期不做检验（4年）
 SIZE_BREAK = 0.50 #规模：中位数
 VALUE_BREAKS = (0.30,0.70) #价值：30/70 分位
@@ -30,7 +30,7 @@ def gate_fingerprint() ->str :
     return(f"drop={DROP_SMALLEST:.2f}|min_names={MIN_NAMES}"
           f"|rf={RF_ANNUAL:.4f}|min_T={MIN_PERIODS}"
           f"|sz={SIZE_BREAK:.2f}|val={VALUE_BREAKS[0]:.2f}/{VALUE_BREAKS[1]:.2f}")
-    
+
 def _rank01(v):
     """这个函数实际上用于的横截面进行排名"""
     out =np.full(v.size,np.nan,dtype="float64")
@@ -42,8 +42,8 @@ def _rank01(v):
     r = np.empty(n,dtype="float64")
     r[order]=np.arange(1, n + 1,dtype="float64")
     out[idx] = r/n
-    return out 
- 
+    return out
+
 def eligible_pool(panels, rdates) -> pd.DataFrame:
     """每期当期的float_mv 剔掉最小的 DROP_SMALLEST（CH-3 的壳价值处理）。
     最终构建出来一个可用的根据期限划分好的样本池的截面时间序列，在接下来的流程中根据一期的截面划分为一个2×3的矩阵进行基准回归剥离beta的计算流程
@@ -77,8 +77,8 @@ def _ep(panels) -> pd.DataFrame:
         ep = np.where(pe != 0.0, 1.0 / pe, np.nan)
     ep[~np.isfinite(ep)] = np.nan
     return pd.DataFrame(ep, index=panels["peTTM"].index,
-                        columns=panels["peTTM"].columns)                                              
-    
+                        columns=panels["peTTM"].columns)
+
 def split_groups(panels,rdates,pool)->dict:
     """根据CH3的分类口径进行分组"""
     mv = panels["float_mv"].reindex(index=rdates).to_numpy(dtype="float64")
@@ -103,3 +103,79 @@ def split_groups(panels,rdates,pool)->dict:
     cols = panels["hfq_open"].columns
     return {k: pd.DataFrame(v, index=pd.Index(rdates), columns=cols)
             for k, v in out.items()}
+
+def _window_returns(panels,rdates):
+    """调仓日 -> 成交日（下一个交易日），并算 open(T+1) -> open(T'+1) 的逐股窗口收益。
+
+    T 收盘出信号、T+1 开盘建仓、T'+1 开盘平仓。exec_dates 会丢掉末尾没有下一交易日的
+    调仓日，所以下游掩码一律按 r 的行数切 [:T]。
+    """
+    o = panels["hfq_open"]
+    d = exec_dates(rdates,o.index)
+    px= o.reindex(index=d).to_numpy(dtype="float64")
+    return d , px[1:]/px[:-1]-1.0
+
+def _weights_at_T(panels, rdates, T, spec):
+    """信号日 T 收盘时的流通市值（元）；等权口径返回 None。"""
+    if spec.portfolio_weight != "float_mv":
+        return None
+    return panels["float_mv"].reindex(index=rdates).to_numpy(dtype="float64")[:T]
+
+def _leg_return(r, member_at_T, can_trade_at_T1, w=None):
+    """一条腿的逐期收益。成员资格看 T 日，可交易性看 T+1 日。
+
+    w=None 等权；给了市值矩阵才按市值加权。等权 = SUM(1*r)/SUM(1)，与旧版逐位相同。
+    """
+    ok = member_at_T & can_trade_at_T1 & np.isfinite(r)
+    if w is None:
+        ww = ok.astype("float64")
+    else:
+        ok = ok & np.isfinite(w) & (w > 0.0)
+        ww = np.where(ok, w, 0.0)
+    den = ww.sum(axis=1)
+    if (den <= 0).any():
+        bad = np.flatnonzero(den <= 0)
+        raise ValueError(f"有 {bad.size} 期出现空腿（首个下标 {int(bad[0])}）："
+                         f"池 / 分组 / 加权 / 可交易性有一处口径错了")
+    return (np.where(ok, r, 0.0) * ww).sum(axis=1) / den
+
+def benchmark_series(panels, rdates, pool, spec) -> pd.DataFrame:
+    """CH-3 基准三条：MKT 单腿、SMB = 小盘三档均值 - 大盘三档均值、VMG = 便宜 - 贵。
+
+    MKT 是单腿不是多空。加权口径由 spec.portfolio_weight 决定，三条基准与目标因子共用同一个 w。
+    """
+    d, r = _window_returns(panels, rdates)
+    T = r.shape[0]
+    ct1 = panels["can_trade"].reindex(index=d[:T]).to_numpy(dtype=bool)
+    w = _weights_at_T(panels, rdates, T, spec)
+    leg = {k: _leg_return(r, v.to_numpy()[:T], ct1, w)
+           for k, v in split_groups(panels, rdates, pool).items()}
+    mkt = _leg_return(r, pool.to_numpy()[:T], ct1, w)
+    smb = (np.mean([leg["SL"], leg["SM"], leg["SH"]], axis=0)
+           - np.mean([leg["BL"], leg["BM"], leg["BH"]], axis=0))
+    vmg = (np.mean([leg["SH"], leg["BH"]], axis=0)
+           - np.mean([leg["SL"], leg["BL"]], axis=0))
+    return pd.DataFrame({"MKT": mkt, "SMB": smb, "VMG": vmg},
+                        index=pd.Index(d[:T]))
+
+
+def factor_value(panels, name, rdates, spec):
+    """与回测逐位相同的因子面板：声明 -> 计算 -> 定向 -> 中性化（若开）。
+
+    闸门必须吃和 weights 拿到的那一份完全一致的值，否则 alpha 里混的是预处理差异。
+    """
+
+    if name not in FACTORS:
+        raise KeyError(f"未知因子 {name!r}；FACTORS 里有 {len(FACTORS)} 个")
+    fac = FACTORS[name]
+    miss = [t for t in fac.get("requires", []) if t not in panels]
+    if miss:
+        raise KeyError(f"因子 {name} 需要面板里没有的字段: {miss}")
+    fval = fac["fn"](build_features(panels, [name]), {}) * fac["sign"]
+    if spec.neutralize:
+        fval = neutralize(fval, panels, rdates,
+                          exposures=spec.neutralize_exposures,
+                          mv_floor=spec.neutralize_mv_floor,
+                          weight=spec.neutralize_weight,
+                          drop_first=spec.neutralize_drop_first)
+    return fval
