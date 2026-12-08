@@ -16,6 +16,7 @@ FEE_BUY = 0.00025
 FEE_SELL = 0.00075
 SLIPPAGE = 0.0005
 N_LAYER = 5
+PORTFOLIO_WEIGHT = "equal"     
 NEUTRALIZE_ENABLED = False
 NEUTRALIZE_EXPOSURES = ("industry", "ln_float_mv")
 NEUTRALIZE_MV_FLOOR = 0.0
@@ -61,6 +62,7 @@ class RunSpec:
     cfg_mtime:  str
     universe_stage1: str = "all"
     universe_stage2: str = "all"
+    portfolio_weight: str = "equal"
 
     def fingerprint(self) -> str:
         parts = [
@@ -101,6 +103,9 @@ class RunSpec:
         # OOS 切点：非空才追加。空 = 未启用 => 默认指纹不变，历史 hash 继续可比
         if self.cut:
             parts.append(f"cut={self.cut}")
+            
+        if self.portfolio_weight != "equal":
+            parts.append(f"pw={self.portfolio_weight}")
         return "|".join(parts)
 
     def banner(self) -> str:
@@ -118,7 +123,8 @@ class RunSpec:
                 #    ⇒ 关闭时 banner 只剩 "中性化:关"，spec hash / 频率 / 费率 全丢
                 + (f"中性化:开 暴露:{','.join(self.neutralize_exposures)}"
                    f" 尺度:秩 加权:{self.neutralize_weight or '等权'}"
-                   if self.neutralize else "中性化:关"))
+                   if self.neutralize else "中性化:关")
+                + f" 组合加权:{'市值' if self.portfolio_weight == 'float_mv' else '等权'}")
 
 
 def _yaml_mtime() -> str:
@@ -136,6 +142,7 @@ _RESEARCH_KEYS = frozenset({
     # 2026-11-12：两个样本空间（点位1 / 点位2）。不在这里登记的话，yml 一写就
     # 报「未知键」⇒ load_spec() 直接抛错（这就是上次 main 跑不起来的原因）。
     "universe_stage1", "universe_stage2", "until", "cut",
+    "portfolio_weight",
 })
 # 注意 periods_per_year 【不在此列】：它由 freq 推出，yml 里不该出现。
 # 真写了 ⇒ _check_research_keys 会报「未知键」，强制你去删掉它而不是让它静默覆盖映射表。
@@ -273,6 +280,7 @@ def load_spec(since: int | None = None, until: str | None = None, **override) ->
         include_st=bool(_g("include_st", INCLUDE_ST)),
         universe_stage1=str(_g("universe_stage1", "all") or "all"),
         universe_stage2=str(_g("universe_stage2", "all") or "all"),
+        portfolio_weight=str(_g("portfolio_weight", PORTFOLIO_WEIGHT) or "equal"),
     )
     vals.update(override)          # ★ 先合并 override，再推 freq / N
 
@@ -316,6 +324,9 @@ def load_spec(since: int | None = None, until: str | None = None, **override) ->
         raise ValueError(
             "neutralize.enabled=true 但 exposures 为空；"
             "要「不剥」请把 enabled 设为 false")
+    if vals["portfolio_weight"] not in ("equal", "float_mv"):
+        raise ValueError(
+            f"portfolio_weight 只能是 equal 或 float_mv，实际 {vals['portfolio_weight']!r}")
 
     # ★ freq 是唯一源头，N 由它推。两条硬约束：
     #   ① freq 和 periods_per_year 都【不在】上面的初始 vals 里、也【不从 yml 读】——

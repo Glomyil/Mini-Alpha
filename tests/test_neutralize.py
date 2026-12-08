@@ -168,13 +168,14 @@ ck(isinstance(_fp, str), "fingerprint() \u8fd4\u56de\u5b57\u7b26\u4e32\uff08\u4e
 #    \u6d4b\u8bd5\u8ddf\u7740 yml \u53d8\u7ea2\u5c31\u53d8\u6210\u300c\u6d4b\u914d\u7f6e\u300d\u800c\u4e0d\u662f\u300c\u6d4b\u884c\u4e3a\u300d\u3002
 #    \u21d2 \u6309 sp.neutralize \u7684\u771f\u5b9e\u503c\u63a8\u51fa\u5e94\u6709\u7684\u6bb5\u6570\uff0c\u884c\u4e3a\u5224\u636e\u4e0d\u53d8\u3002
 # 段数 = 12 基础 + 中性化 5 段（开时）+ 剔 ST 1 段（关 ST 时）
-_seg_should = 12 + (5 if sp.neutralize else 0) + (0 if sp.include_st else 1)
+_seg_should = (12 + (5 if sp.neutralize else 0) + (0 if sp.include_st else 1)
+               + (1 if sp.cut else 0) + (1 if sp.portfolio_weight != "equal" else 0))
 ck(len(_fp.split("|")) == _seg_should,
    f"\u6307\u7eb9\u6bb5\u6570\u8ddf enabled \u8d70\uff1aenabled={sp.neutralize} \u21d2 \u5e94 {_seg_should} \u6bb5\uff08\u5b9e\u6d4b {len(_fp.split('|'))}\uff09")
 # ⚠️ 这条也曾写死 17 —— yml 改成 include_st:false 就变 18 然后假红。
 #    现在显式传 include_st=True（不读 yml），段数者仍按开关推导。
 _on = load_spec(neutralize=True, include_st=True)
-_seg_on = 12 + 5 + 0          # 基础 12 + 中性化 5 + 含 ST 不加段
+_seg_on = 12 + 5 + 0 + (1 if _on.cut else 0) + (1 if _on.portfolio_weight != "equal" else 0)
 ck(len(_on.fingerprint().split("|")) == _seg_on,
    f"开启且含 ST 时 {_seg_on} 段（实测 {len(_on.fingerprint().split(chr(124)))}）")
 ck(_on.cfg_hash != load_spec(neutralize=False).cfg_hash,
@@ -249,10 +250,11 @@ _raises(lambda: neutralize(_f5, _p5, [_f5.index[0]], exposures=(), min_n=10),
 # 股票池：剔 ST 必须多 1 段（否则两种口径共享同一个 hash —— 台账就分不清）
 _base = load_spec(neutralize=False, include_st=True)
 _excl = load_spec(neutralize=False, include_st=False)
-ck(len(_base.fingerprint().split("|")) == 12,
-   "include_st=True ⇒ 12 段（与历史台账可比）")
-ck(len(_excl.fingerprint().split("|")) == 13,
-   "include_st=False ⇒ 13 段（剔 ST 是一个口径，必须进指纹）")
+_base_n = 12 + (1 if _base.cut else 0) + (1 if _base.portfolio_weight != "equal" else 0)
+ck(len(_base.fingerprint().split("|")) == _base_n,
+   f"include_st=True ⇒ {_base_n} 段（与历史台账可比）")
+ck(len(_excl.fingerprint().split("|")) == _base_n + 1,
+   f"include_st=False ⇒ {_base_n + 1} 段（剔 ST 是一个口径，必须进指纹）")
 ck(_base.cfg_hash != _excl.cfg_hash, "含 ST 与剔 ST 必须是两个不同的 hash")
 
 

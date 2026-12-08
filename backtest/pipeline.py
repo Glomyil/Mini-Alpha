@@ -5,7 +5,7 @@ from backtest.factors import FACTORS
 from backtest.weights import build_target_weights
 
 
-def run_factor(name, panels, rdates, **engine_kw):
+def run_factor(name, panels, rdates, *, weight=None, **engine_kw):
     if name not in FACTORS:
         raise KeyError(f"未知因子 {name!r}；FACTORS 里有: {sorted(FACTORS)}")
     spec = FACTORS[name]
@@ -16,5 +16,6 @@ def run_factor(name, panels, rdates, **engine_kw):
             f"现有字段: {sorted(panels)}")
 
     fval = spec["fn"](build_features(panels, [name]), {}) * spec["sign"]
-    W, _ = build_target_weights(fval, rdates, panels["can_trade"])
+    W, _ = build_target_weights(fval, rdates, panels["can_trade"],
+                                weight=weight, float_mv=panels["float_mv"])
     return fval, W, run_all_layers(W, panels, rdates, **engine_kw)

@@ -74,7 +74,7 @@ meta = {"factor": "rev_20d", "start": idx[0].date(), "end": idx[-1].date(), "n_r
         # 2026-11-12（§5.3）：两个样本空间，硬索引 ⇒ 这里必须给键
         "universe_stage1": "all", "universe_stage2": "all",
         # 2026-11-12（§4.2）：基准池也是 banner 硬索引 ⇒ 替身必须给
-        "bench_pool": "all"}
+        "bench_pool": "all", "portfolio_weight": "equal"}
 bn = RP.banner(meta)
 # 2026-11-10（T-6.2）：中性化口径必须出现在 banner 里，且能区分开/关
 check("中性化：**关**" in bn, "关闭时 banner 印「中性化：关」")
@@ -257,6 +257,7 @@ class _FakeSpec:
         # 否则 build_report 里硬索引 spec.universe_stage1 会 AttributeError（和上次中性化一模一样）
         self.universe_stage1 = "all"
         self.universe_stage2 = "all"
+        self.portfolio_weight = "equal"
 
 # IC 要能真算出来，横截面必须 ≥ rank_ic 的 min_names(30)
 # ⇒ 造一个 40 只票的 fixture（价格按列各不相同，否则常数横截面会让 Spearman 抛断言）

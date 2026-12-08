@@ -123,7 +123,9 @@ def build_factor_nav(name, panels, spec, rdates, pool):
     _fval = _apply_pool_mask(_fval, pool.invest_pool)
 
     W, _ = build_target_weights(_fval, rdates, pool.can_trade,
-                                n_layers=spec.n_layers, select=pool.selectable())
+                                n_layers=spec.n_layers, select=pool.selectable(),
+                                weight=spec.portfolio_weight,
+                                float_mv=panels["float_mv"])
     res = run_all_layers(W, panels, rdates,
                          fee_buy=spec.fee_buy, fee_sell=spec.fee_sell,
                          slippage=spec.slippage, init_cash=spec.init_cash)

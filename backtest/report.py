@@ -66,6 +66,7 @@ def banner(meta: dict) -> str:
         f"  ｜ invest_pool={meta['universe_stage2']}**（可交易性另计：can_trade）",
         # 基准池必须印出来：否则「超额」这一列没人能解释（和它比的是谁？）
         f"> - 基准池：**{meta['bench_pool']}**（等权、每日再平衡）",
+        f"> - 组合加权：**{(('流通市值（层内按建仓日 float_mv）' if meta['portfolio_weight'] == 'float_mv' else '等权') if meta['portfolio_weight'] != '?' else '?')}**（基准池不受影响，仍等权）",
         f"> - 净值口径：**{meta['val_basis']}**（收盘 / 开盘两套，另一套作诊断）｜ 成交：**T+1 开盘**（缺价即不成交）",
         f"> - 年化常数：**{meta['trading_days']}** 交易日/年（A 股；252 是美股）｜ IC-IR 用 {meta['periods_per_year']} 期/年",
         f"> - 成本：佣金 {meta['fee_buy']}/{meta['fee_sell']} ｜ 滑点 {meta['slippage']}（单边）｜ 无整手",
@@ -216,6 +217,7 @@ def build_report(factor, nav_df, panels, rdates, res=None, *, rf=0.0, outdir: Pa
             "universe_stage2": (spec.universe_stage2 if spec else "?"),
             # 基准池：与实际下注范围一致；不传 mask 时就是全A等权
             "bench_pool": ("all" if bench_mask is None else "同实际下注范围"),
+            "portfolio_weight": (spec.portfolio_weight if spec else "?"),
             "stamp": stamp}
 
     parts = [f"# 因子回测报告 · `{factor}`", "", banner(meta), ""]

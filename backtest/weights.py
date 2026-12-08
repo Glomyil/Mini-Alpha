@@ -8,7 +8,7 @@ from backtest.metrics import rank1d
 from loguru import logger
 
 
-def _assign_layers(F, C, n_layers):
+def _assign_layers(F, C, n_layers,Wq=None):
     """核心循环：名次 -> 层 + 层内等权。抽出来是为了能【算两遍自证】。
 
     所有输出数组都用 np.full / np.zeros 预填，结构上不存在"未写区"；
@@ -30,12 +30,17 @@ def _assign_layers(F, C, n_layers):
         LAY[i, idx] = layer
         for L in range(n_layers):
             sel = idx[layer == L]
-            if sel.size:
+            if not sel.size:
+                continue
+            if Wq is None:
                 Wn[L][i, sel] = np.float32(1.0 / sel.size)
+            else:
+                w = Wq[i, sel].astype("float64")
+                Wn[L][i, sel] = (w / w.sum()).astype("float32")
     return LAY, Wn
 
 
-def build_target_weights(factor, rdates, can_trade, n_layers=5, *, select=None):
+def build_target_weights(factor, rdates, can_trade, n_layers=5, *, select=None, weight=None, float_mv=None):
     """按因子值分 n_layers 层，返回 [(权重表, ...), 分层表]。
 
     select：可选的【选股池】（点位2：invest_pool ∩ can_trade）。
@@ -46,7 +51,7 @@ def build_target_weights(factor, rdates, can_trade, n_layers=5, *, select=None):
     """
     cols = factor.columns
     # --- health asserts (2026-10-13): data degradation must fail loudly ---
-    # ⚠️ 断言只看 can_trade（市场事实）。若改成看 select，把宇宙缩到 hs300 就会
+    #    断言只看 can_trade（市场事实）。若改成看 select，把宇宙缩到 hs300 就会
     #    误报 "can_trade True ratio 0.055 out of range"（实测踩过）——
     #    那不是数据退化，是我们自己收窄了选股池。哨兵要留，尺子不能换。
     _ct = can_trade.to_numpy()
@@ -66,14 +71,24 @@ def build_target_weights(factor, rdates, can_trade, n_layers=5, *, select=None):
     C = np.ascontiguousarray(
         _pool.reindex(index=rdates, columns=cols).fillna(False).to_numpy(dtype=bool, copy=True))
 
-    LAY, Wn = _assign_layers(F, C, n_layers)
+    M = None
+    if weight == "float_mv":
+        if float_mv is None:
+            raise ValueError("weight='float_mv' 需要 float_mv 表")
+        M = np.ascontiguousarray(
+            float_mv.reindex(index=rdates, columns=cols).to_numpy(dtype="float64", copy=True))
+        C &= np.isfinite(M) & (M > 0.0)
+    elif weight not in (None, "equal"):
+        raise ValueError(f"weight 只能是 None / 'equal' / 'float_mv'，实际 {weight!r}")
+
+    LAY, Wn = _assign_layers(F, C, n_layers, M)
 
     # 自证（2026-11-18）：同样的输入再算一遍，结果必须逐字节相同。
     # 这是对 PITFALLS #23/#30「偶发读到未写入页」的结构化解法 ——
     # 不需要知道 bug 在哪一层，只要它不稳定，这里当场炸。
     # 关掉：set QD_SELFCHECK=0（跑重活时省一次循环，约 +0.3s）
     if os.environ.get("QD_SELFCHECK", "1") != "0":
-        LAY2, Wn2 = _assign_layers(F, C, n_layers)
+        LAY2, Wn2 = _assign_layers(F, C, n_layers, M)
         if not np.array_equal(LAY, LAY2):
             _d = int((LAY != LAY2).sum())
             raise AssertionError(
@@ -97,7 +112,7 @@ def build_target_weights(factor, rdates, can_trade, n_layers=5, *, select=None):
     return W, layers
 
 
-def weights_for_factor(name, panels, rdates, n_layers=5):
+def weights_for_factor(name, panels, rdates, n_layers=5, *, weight=None):
     """便利函数（冒烟/研究用）：因子名 → (W, layers)
 
     rdates 必须由调用方给：研究区间（例如"2016 起"）是**研究口径**，不住在这个函数里 ——
@@ -106,7 +121,8 @@ def weights_for_factor(name, panels, rdates, n_layers=5):
     spec = FACTORS[name]
     feats = build_features(panels, [name], {})
     val = spec["fn"](feats, {}) * spec["sign"]          # 定向：方向只乘这一次
-    return build_target_weights(val, rdates, panels["can_trade"], n_layers)
+    return build_target_weights(val, rdates, panels["can_trade"], n_layers,
+                                weight=weight, float_mv=panels["float_mv"])
 
 
 def main():
