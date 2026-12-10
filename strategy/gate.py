@@ -80,7 +80,7 @@ def _ep(panels) -> pd.DataFrame:
                         columns=panels["peTTM"].columns)
 
 def split_groups(panels,rdates,pool)->dict:
-    """根据CH3的分类口径进行分组"""
+    """根据CH3资产定价模型的分类口径进行分组"""
     mv = panels["float_mv"].reindex(index=rdates).to_numpy(dtype="float64")
     ep = _ep(panels).reindex(index=rdates).to_numpy(dtype="float64")
     p = pool.to_numpy()
@@ -179,3 +179,50 @@ def factor_value(panels, name, rdates, spec):
                           weight=spec.neutralize_weight,
                           drop_first=spec.neutralize_drop_first)
     return fval
+
+def target_series(panels, rdates, pool, fval, spec) -> pd.Series:
+    """这里是实际上就是CH3定价模型的公式的具体构造：y=alpha+b1MKT+b2SMB+b3VMG
+    实际上这个公式的原理的中性化的流程的原理类似，都是使用最小二乘法在空间的角度剥离向量偏离
+    对应最小残差的情形，然后实际上从已有的结果剥离剩下的结果实际上能够正确地反应一个因子在实际上
+    真实含有的alpha实际上还有多少，然后我个人简单推测如果加上按照年度呈现对应的不同时间呈现alpha的
+    步骤的话实际上就是可以作为观测因子有效和暴露的一个有效的手段
+    """
+    d, r = _window_returns(panels, rdates)
+    T = r.shape[0]
+    ct1 = panels["can_trade"].reindex(index=d[:T]).to_numpy(dtype=bool)
+    w = _weights_at_T(panels, rdates, T, spec)
+    _, layers = build_target_weights(fval, rdates, panels["can_trade"],
+                                    n_layers=spec.n_layers, select=pool,
+                                    weight=spec.portfolio_weight,
+                                    float_mv=panels["float_mv"])
+    lay = layers.to_numpy()[:T]
+    top = _leg_return(r, lay == spec.n_layers - 1, ct1, w)
+    bot = _leg_return(r, lay == 0, ct1, w)
+    return pd.Series(top - bot, index=pd.Index(d[:T]))
+
+
+
+def _ols_hac(y, X, lags=None):
+    """OLS + Newey-West（Bartlett）HAC 协方差。
+
+    与 metrics.newey_west_se 的三处约定必须一致，否则两张表会自相矛盾：
+      ① 归一化用 1/T（不是 1/(T−j)）；
+      ② Bartlett 权重是 1 − j/(L+1)；
+      ③ 小样本修正 T/(T−k) —— k=1 时正好退化成那边的 T/(T−1)。
+      这里实际上就是ols回归的核心算法
+    """
+    n, k = X.shape
+    XtX_inv = np.linalg.inv(X.T @ X)
+    beta = XtX_inv @ (X.T @ y)
+    e = y - X @ beta
+    h = X * e[:, None]
+    L = nw_lags(n) if lags is None else int(lags)
+    S = (h.T @ h) / n
+    for j in range(1, L + 1):
+        g = (h[j:].T @ h[:-j]) / n
+        S += (1.0 - j / (L + 1.0)) * (g + g.T)
+    V = n * XtX_inv @ S @ XtX_inv * (n / (n - k))
+    sst = float(((y - y.mean()) ** 2).sum())
+    r2 = 1.0 - float((e ** 2).sum()) / sst
+    r2a = 1.0 - (1.0 - r2) * (n - 1) / (n - k)
+    return beta, np.sqrt(np.diag(V)), r2, r2a, L
