@@ -24,6 +24,8 @@ RF_ANNUAL = 0.0  #无风险利率
 MIN_PERIODS = 36 #少于这么多个调仓期不做检验（4年）
 SIZE_BREAK = 0.50 #规模：中位数
 VALUE_BREAKS = (0.30,0.70) #价值：30/70 分位
+R2_DUP = 0.80     #判读：R2 高于它算「重复」——三因子已解释八成，因子基本是风格代理
+ALPHA_LEVEL = 0.05 #判读：「过闸」的显著性水平（双侧，等价于 |t| >= 1.96）
 
 def gate_fingerprint() ->str :
     """这个函数实际上负责反应此次因子回归基准的流程中实际上使用的参数的口径，用于报告的使用"""
@@ -226,3 +228,92 @@ def _ols_hac(y, X, lags=None):
     r2 = 1.0 - float((e ** 2).sum()) / sst
     r2a = 1.0 - (1.0 - r2) * (n - 1) / (n - k)
     return beta, np.sqrt(np.diag(V)), r2, r2a, L
+
+def spanning(y: pd.Series, F: pd.DataFrame, *, periods_per_year=12,
+             min_periods=MIN_PERIODS) -> dict:
+    """单因子 spanning test：y = α + β1·MKT + β2·SMB + β3·VMG + ε。
+
+    rf 从【两头同时扣】（y 与 MKT），这是 FF 惯例；RF_ANNUAL=0 时 α 含无风险利率。
+    """
+    F = F.reindex(y.index)
+    if y.isna().any() or F.isna().any().any():
+        raise ValueError("回归矩阵含 NaN —— 不许静默 dropna（会悄悄改掉样本期）")
+    n = len(y)
+    if n < min_periods:
+        raise ValueError(f"只有 {n} 期（< {min_periods}）：样本太短，不做检验")
+    rf = RF_ANNUAL / periods_per_year
+    yy = y.to_numpy(dtype="float64") - rf
+    X = np.column_stack([np.ones(n),
+                         F["MKT"].to_numpy(dtype="float64") - rf,
+                         F["SMB"].to_numpy(dtype="float64"),
+                         F["VMG"].to_numpy(dtype="float64")])
+    beta, se, r2, r2a, L = _ols_hac(yy, X)
+    t = beta / se
+    return {
+        "alpha_ann": float(beta[0] * periods_per_year),
+        "alpha_t": float(t[0]),
+        "alpha_p": float(_norm_p(t[0])),
+        "b_mkt": float(beta[1]), "t_mkt": float(t[1]),
+        "b_smb": float(beta[2]), "t_smb": float(t[2]),
+        "b_vmg": float(beta[3]), "t_vmg": float(t[3]),
+        "r2": r2, "r2_adj": r2a, "n": int(n), "lag": int(L),
+    }
+    
+    
+def _verdict(r: dict) -> str:
+    if r["r2"] > R2_DUP:
+        return "重复(R²高)"
+    if r["alpha_ann"] > 0 and r["alpha_p"] < ALPHA_LEVEL:
+        return "过闸"
+    return "挂起" if r["alpha_ann"] > 0 else "不过"
+
+
+def _ann(ret, periods_per_year) -> float:
+    if ret.size < 2:
+        return float("nan")
+    return float(np.prod(1.0 + ret) ** (periods_per_year / ret.size) - 1.0)
+
+
+def render(rows, bench, spec, fp: str) -> str:
+    """rows 的每一条必须自带 'factor' 键：spanning 只返回回归结果，因子名由调用方补。"""
+    miss = [i for i, r in enumerate(rows) if "factor" not in r]
+    if miss:
+        raise KeyError(f"rows[{miss[0]}] 缺 'factor' 键：spanning 不返回因子名，"
+                       "调用方需自己补（如 r['factor'] = name）")
+    out = [
+        "# 闸门一 C4：基准回归（spanning test）",
+        "",
+        f"- spec：{spec.fingerprint()}",
+        f"- gate：{fp}",
+        f"- 区间：{spec.since}+ ｜ 频率 {spec.freq} ｜ 期数 {len(bench)}"
+        f" ｜ 层数 {spec.n_layers} ｜ 中性化 {'开' if spec.neutralize else '关'}",
+        "",
+        "## 基准序列",
+        "",
+        "| 序列 | 年化 | 逐期均值 | t(NW) |",
+        "|:--|--:|--:|--:|",
+    ]
+    for k in BENCH:
+        v = bench[k].to_numpy(dtype="float64")
+        out.append(f"| {k} | {_ann(v, spec.periods_per_year):+.2%} "
+                   f"| {v.mean():+.4%} | {v.mean() / newey_west_se(v):+.2f} |")
+    out += [
+        "",
+        "## 因子体检表",
+        "",
+        "| 因子 | α(年化%) | t(NW) | p | β_MKT | β_SMB | β_VMG | R² | N | lag | 判读 |",
+        "|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|:--|",
+    ]
+    for r in rows:
+        out.append(
+            f"| {r['factor']} | {r['alpha_ann'] * 100:+.2f} | {r['alpha_t']:+.2f} "
+            f"| {r['alpha_p']:.3f} | {r['b_mkt']:+.2f} | {r['b_smb']:+.2f} "
+            f"| {r['b_vmg']:+.2f} | {r['r2']:.3f} | {r['n']} | {r['lag']} "
+            f"| {_verdict(r)} |")
+    out += [
+        "",
+        "> α = 每期 α × periods_per_year（线性年化）；β 不年化。",
+        f"> R² > {R2_DUP:.2f} 判「重复」；p < {ALPHA_LEVEL:.2f} 且 α > 0 判「过闸」；"
+        "p 不过但 α > 0 判「挂起」，交给 T-7.3 的 FDR 一起处理。",
+    ]
+    return "\n".join(out) + "\n"
